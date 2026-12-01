@@ -78,7 +78,8 @@ function MOI.supports_incremental_interface(model::Optimizer)
 end
 
 function _invalidate_solution!(model::Optimizer)
-    if model.problem_id !== nothing
+    if model.problem_id !== nothing ||
+       MOI.get(model, MOI.TerminationStatus()) != MOI.OPTIMIZE_NOT_CALLED
         model.problem_id = nothing
         _failed!(model, MOI.OPTIMIZE_NOT_CALLED, "optimize not called")
     end
@@ -365,6 +366,27 @@ function _failed!(model::Optimizer, status::MOI.TerminationStatusCode, message)
     return
 end
 
+function _load_solution!(model::Optimizer, solution)
+    raw_status = String(get(solution["attributes"], "raw_status", ""))
+    load_solution!(model.model, solution)
+    model.raw_status = raw_status
+    return
+end
+
+"""
+    load_solution!(model::Optimizer, filename::AbstractString)
+
+Load a solution JSON file written by [`write_solution`](@ref). The optimizer
+must still hold the model used to write the MathOptFormat file, with its
+original variable order. For JuMP, use `direct_model(NexOR.Optimizer())`
+and pass `backend(model)` so the result is available through JuMP queries.
+"""
+function load_solution!(model::Optimizer, filename::AbstractString)
+    _load_solution!(model, JSON.parsefile(filename))
+    model.problem_id = nothing
+    return
+end
+
 function _optimize!(model::Optimizer, request)
     _failed!(model, MOI.OPTIMIZE_NOT_CALLED, "optimize not called")
     problem = request(model, "POST", "/problems"; body = _submission(model))
@@ -396,8 +418,7 @@ function _optimize!(model::Optimizer, request)
         _failed!(model, code, isempty(message) ? status : "$status: $message")
         return
     end
-    load_solution!(model.model, solution)
-    model.raw_status = get(solution["attributes"], "raw_status", "")
+    _load_solution!(model, solution)
     log = get(solution, "log", nothing)
     if !MOI.get(model, MOI.Silent()) && log isa String
         print(log)

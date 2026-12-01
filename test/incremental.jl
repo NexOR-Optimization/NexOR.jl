@@ -7,6 +7,8 @@ module IncrementalTests
 
 using Test
 using JuMP
+import HiGHS
+import JSON
 import NexOR
 import MathOptInterface as MOI
 
@@ -93,6 +95,60 @@ end
     invalidated()
     MOI.empty!(client)
     @test MOI.is_empty(client)
+end
+
+@testset "local MathOptFormat solution round trip" begin
+    model = direct_model(NexOR.Optimizer())
+    @variable(model, unused)
+    @variable(model, 0 <= x <= 4)
+    @variable(model, 0 <= y <= 3)
+    delete(model, unused)
+    @constraint(model, x + y <= 5)
+    @objective(model, Max, 2x + y)
+
+    mktempdir() do dir
+        problem_file = joinpath(dir, "problem.mof.json")
+        solution_file = joinpath(dir, "solution.json")
+        write_to_file(model, problem_file)
+        mof = MOI.FileFormats.MOF.Model()
+        MOI.read_from_file(mof, problem_file)
+        solver = MOI.instantiate(HiGHS.Optimizer; with_bridge_type = Float64)
+        MOI.set(solver, MOI.Silent(), true)
+        index_map = MOI.copy_to(solver, mof)
+        MOI.optimize!(solver)
+        NexOR.write_solution(solution_file, solver, mof, index_map)
+        NexOR.load_solution!(backend(model), solution_file)
+
+        @test termination_status(model) == MOI.OPTIMAL
+        @test result_count(model) == 1
+        @test raw_status(model) == MOI.get(solver, MOI.RawStatusString())
+        @test objective_value(model) ≈ 9.0
+        @test value(x) ≈ 4.0
+        @test value(y) ≈ 1.0
+
+        mismatched = direct_model(NexOR.Optimizer())
+        @variable(mismatched, z)
+        @test_throws DimensionMismatch NexOR.load_solution!(
+            backend(mismatched),
+            solution_file,
+        )
+        @test termination_status(mismatched) == MOI.OPTIMIZE_NOT_CALLED
+
+        @constraint(model, x >= 5)
+        @test termination_status(model) == MOI.OPTIMIZE_NOT_CALLED
+        @test result_count(model) == 0
+
+        write_to_file(model, problem_file)
+        MOI.empty!(mof)
+        MOI.read_from_file(mof, problem_file)
+        index_map = MOI.copy_to(solver, mof)
+        MOI.optimize!(solver)
+        NexOR.write_solution(solution_file, solver, mof, index_map)
+        @test JSON.parsefile(solution_file)["primal"] === nothing
+        NexOR.load_solution!(backend(model), solution_file)
+        @test termination_status(model) == MOI.INFEASIBLE
+        @test primal_status(model) == MOI.NO_SOLUTION
+    end
 end
 
 end # module IncrementalTests
